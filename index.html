@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Бесплатная локальная проверка постов Telegram на признаки рекламы</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1 id="pageTitle">Бесплатная локальная проверка постов Telegram на признаки рекламы</h1>
+      <div class="privacy-banner">
+        <svg class="shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+        <span>Ваши данные не покидают ваш компьютер</span>
+      </div>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="manual" role="tab" aria-selected="true">
+        Проверить один текст поста
+      </button>
+      <button type="button" class="tab" data-tab="archive" role="tab" aria-selected="false">
+        Проверить весь канал (из файла)
+      </button>
+    </div>
+
+    <!-- Вкладка 1: Проверка одного текста поста -->
+    <section id="tab-manual" class="tab-panel active">
+      <div class="card">
+        <h2>Быстрая проверка одного поста или закрепа</h2>
+        <div class="row">
+          <div class="field">
+            <label for="manualTextInput">Текст поста</label>
+            <textarea id="manualTextInput" placeholder="Вставьте текст поста, черновика или закреплённого сообщения..."></textarea>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="manualOwnHandles">Ваши ники и ссылки (опционально, через запятую — не будут считаться внешними)</label>
+            <input type="text" id="manualOwnHandles" placeholder="Например: @my_channel, @my_nick" />
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" id="checkManualBtn" class="btn primary">Проверить текст</button>
+          <button type="button" id="clearManualBtn" class="btn">Очистить</button>
+        </div>
+        <div id="manualResult" class="manual-result hidden"></div>
+      </div>
+    </section>
+
+    <!-- Вкладка 2: Проверка архива канала из файла -->
+    <section id="tab-archive" class="tab-panel hidden">
+      <div id="upload-section" class="card">
+        <h2>Выбор файла с историей канала</h2>
+        <div id="dropZone" class="drop-zone">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="12" y1="18" x2="12" y2="12"/>
+            <polyline points="9 15 12 12 15 15"/>
+          </svg>
+          <p><strong>Нажмите или перетащите файл <code>result.json</code> сюда</strong></p>
+          <p class="hint">Экспорт истории из Telegram Desktop (формат JSON, без загрузки медиа).</p>
+          <input type="file" id="fileInput" accept=".json,application/json" class="hidden" />
+        </div>
+      </div>
+
+      <div id="dashboard" class="card hidden">
+        <h2>Сводка по каналу</h2>
+        <div id="kpiGrid" class="kpi-grid"></div>
+        <div id="mediaOnlyNote" class="media-note hidden"></div>
+        <div id="priority-attention" class="hidden">
+          <h3>На что обратить внимание в первую очередь</h3>
+          <div id="priorityContent"></div>
+        </div>
+        <div id="pinned-section" class="hidden">
+          <h3>Закреплявшиеся посты</h3>
+          <div id="pinnedList" class="pinned-list"></div>
+        </div>
+      </div>
+
+      <div id="controls-section" class="card hidden">
+        <h2>Фильтры и поиск</h2>
+        <div class="row">
+          <div class="field">
+            <label for="presetSelect">Период проверки (или выберите вручную)</label>
+            <select id="presetSelect">
+              <option value="control">С 01.09.2025 по сегодня</option>
+              <option value="all">Всё время</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dateFrom">С даты</label>
+            <input type="date" id="dateFrom" />
+          </div>
+          <div class="field">
+            <label for="dateTo">По дату</label>
+            <input type="date" id="dateTo" />
+          </div>
+          <div class="field">
+            <label for="ownHandlesInput">Свои ники / боты (через запятую)</label>
+            <input type="text" id="ownHandlesInput" placeholder="канал, личный ник, бот" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="riskFilter">Уровень риска</label>
+            <select id="riskFilter">
+              <option value="HIGH_MEDIUM">Высокий и средний риск</option>
+              <option value="HIGH">Только высокий риск</option>
+              <option value="MEDIUM">Только средний риск</option>
+              <option value="LOW">Признаков не найдено</option>
+              <option value="all">Все текстовые посты</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ruleFilter">Фильтр по правилу</label>
+            <select id="ruleFilter">
+              <option value="all">Все правила</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="textSearch">Поиск по тексту</label>
+            <input type="text" id="textSearch" placeholder="Ключевое слово..." />
+          </div>
+          <div class="field find-btn-field">
+            <button type="button" id="findBtn" class="btn primary">Найти</button>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" id="exportCsvBtn" class="btn">Скачать отчёт (CSV)</button>
+          <button type="button" id="resetBtn" class="btn">Выбрать другой файл</button>
+        </div>
+      </div>
+
+      <div id="table-section" class="card hidden">
+        <div class="table-header">
+          <h2 style="margin-bottom:0;">Найденные посты</h2>
+          <span id="foundCount" class="found-count">Найдено: 0</span>
+        </div>
+        <div class="table-wrap">
+          <table id="resultsTable">
+            <thead>
+              <tr>
+                <th>Дата и время</th>
+                <th>Риск</th>
+                <th>Признаки</th>
+                <th>Фрагмент</th>
+                <th>Репост</th>
+                <th>Ссылки</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Футер отчёта -->
+    <footer id="reportFooter" class="card hidden">
+      <div class="emoji-vote">
+        <div class="vote-label">Насколько удобной оказалась проверка?</div>
+        <div class="vote-buttons">
+          <button type="button" class="vote-btn" data-vote="good" aria-pressed="false">👍 Всё понятно и полезно</button>
+          <button type="button" class="vote-btn" data-vote="hard" aria-pressed="false">🤔 Было сложновато</button>
+          <button type="button" class="vote-btn" data-vote="idea" aria-pressed="false">💡 Есть идея, как улучшить</button>
+        </div>
+        <div id="voteResponse" class="vote-response"></div>
+      </div>
+
+      <div class="footer-divider"></div>
+
+      <div class="footer-actions">
+        <div class="footer-col">
+          <a class="btn primary footer-btn"
+             href="https://t.me/share/url?url=https://ai-for-experts.github.io/tg27/&text=%D0%91%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%B0%D1%8F%20%D0%BB%D0%BE%D0%BA%D0%B0%D0%BB%D1%8C%D0%BD%D0%B0%D1%8F%20%D0%BF%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B0%20%D0%BF%D0%BE%D1%81%D1%82%D0%BE%D0%B2%20Telegram%20%D0%BD%D0%B0%20%D1%80%D0%B5%D0%BA%D0%BB%D0%B0%D0%BC%D1%83%20%E2%80%94%20%D0%B2%D0%B0%D1%88%D0%B8%20%D0%B4%D0%B0%D0%BD%D0%BD%D1%8B%D0%B5%20%D0%BD%D0%B5%20%D0%BF%D0%BE%D0%BA%D0%B8%D0%B4%D0%B0%D1%8E%D1%82%20%D0%B2%D0%B0%D1%88%20%D0%BA%D0%BE%D0%BC%D0%BF%D1%8C%D1%8E%D1%82%D0%B5%D1%80"
+             target="_blank" rel="noopener noreferrer">
+            Переслать коллеге в Telegram
+          </a>
+          <div class="footer-hint">Поделитесь ссылкой с коллегами, которым это пригодится до 31 декабря.</div>
+        </div>
+        <div class="footer-col">
+          <a class="btn footer-btn" href="https://t.me/Eds_spb" target="_blank" rel="noopener noreferrer">
+            Оставить пару слов о пользе
+          </a>
+          <div class="footer-hint">Черкните 1–2 строки: что оказалось самым полезным или неожиданным в отчёте?</div>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        Проверка по критериям ФАС (актуально на декабрь 2026) · Правила <span id="rulesVersionBadge"></span> |
+        <a href="https://github.com/AI-for-experts" target="_blank" rel="noopener noreferrer">github.com/AI-for-experts</a>
+      </div>
+    </footer>
+  </div>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

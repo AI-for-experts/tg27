@@ -1,65 +1,76 @@
 (function () {
   'use strict';
 
-  const { classifyRisk, inDateRange, parseMessageText, RULE_LABELS, RULES_VERSION } = window.FasChecker;
+  const { classifyRisk, inDateRange, parseMessageText, RULE_LABELS } = window.FasChecker;
 
   // ================= СОСТОЯНИЕ =================
   let allMessages = [];
+  let channelName = '';
   let channelUsername = '';
+  let channelNumericId = '';
+  let isForumChannel = false;
+  let topicStarterIds = new Set();
+  let msgByIdMap = new Map();
+
+  let currentMode = 'RISKY'; // RISKY | HIGH | MEDIA_ONLY | ALL
   let currentVote = null;
-  let searchTimer = null;
   let lastFilteredRows = [];
+  let lastStats = { total: 0, high: 0, med: 0, low: 0, mediaOnly: 0, spoilers: 0, reposts: 0 };
+
+  const RISK_TEXT = {
+    HIGH: 'Высокий риск',
+    MEDIUM: 'Средний риск',
+    LOW: 'Признаков не найдено',
+    MEDIA: 'Только медиа',
+  };
+  const RISK_SHORT = { HIGH: 'h', MEDIUM: 'm', LOW: 'l', MEDIA: 'media' };
 
   // ================= DOM =================
-  const pageTitle = document.getElementById('pageTitle');
-  const dropZone = document.getElementById('dropZone');
-  const fileInput = document.getElementById('fileInput');
-  const uploadSection = document.getElementById('upload-section');
-  const controlsSection = document.getElementById('controls-section');
-  const dashboardSection = document.getElementById('dashboard');
-  const tableSection = document.getElementById('table-section');
-  const reportFooter = document.getElementById('reportFooter');
-
-  const presetSelect = document.getElementById('presetSelect');
-  const dateFromInput = document.getElementById('dateFrom');
-  const dateToInput = document.getElementById('dateTo');
-  const ownHandlesInput = document.getElementById('ownHandlesInput');
-  const riskFilter = document.getElementById('riskFilter');
-  const ruleFilter = document.getElementById('ruleFilter');
-  const textSearch = document.getElementById('textSearch');
-  const findBtn = document.getElementById('findBtn');
-  const exportCsvBtn = document.getElementById('exportCsvBtn');
-  const resetBtn = document.getElementById('resetBtn');
-
-  const kpiGrid = document.getElementById('kpiGrid');
-  const mediaOnlyNote = document.getElementById('mediaOnlyNote');
-  const priorityAttention = document.getElementById('priority-attention');
-  const priorityContent = document.getElementById('priorityContent');
-  const pinnedSection = document.getElementById('pinned-section');
-  const pinnedList = document.getElementById('pinnedList');
-  const resultsTableBody = document.querySelector('#resultsTable tbody');
-  const foundCountEl = document.getElementById('foundCount');
-  const rulesVersionEl = document.getElementById('rulesVersionBadge');
-
-  const tabs = document.querySelectorAll('.tab');
+  const tabButtons = document.querySelectorAll('.tab-btn');
   const tabPanels = document.querySelectorAll('.tab-panel');
+  const openTabLinks = document.querySelectorAll('[data-open-tab]');
+
   const manualTextInput = document.getElementById('manualTextInput');
   const manualOwnHandles = document.getElementById('manualOwnHandles');
   const checkManualBtn = document.getElementById('checkManualBtn');
   const clearManualBtn = document.getElementById('clearManualBtn');
   const manualResult = document.getElementById('manualResult');
 
-  if (rulesVersionEl && RULES_VERSION) {
-    rulesVersionEl.textContent = 'v' + RULES_VERSION;
-  }
+  const uploadSection = document.getElementById('upload-section');
+  const dropZone = document.getElementById('dropZone');
+  const fileInput = document.getElementById('fileInput');
+  const fileError = document.getElementById('fileError');
+
+  const dashboardSection = document.getElementById('dashboard');
+  const channelTitleEl = document.getElementById('channelTitle');
+  const periodCaptionEl = document.getElementById('periodCaption');
+  const resetBtn = document.getElementById('resetBtn');
+  const kpiGrid = document.getElementById('kpiGrid');
+  const mediaOnlyNote = document.getElementById('mediaOnlyNote');
+  const showRiskyBtn = document.getElementById('showRiskyBtn');
+  const priorityAttention = document.getElementById('priority-attention');
+  const priorityContent = document.getElementById('priorityContent');
+  const pinnedSection = document.getElementById('pinned-section');
+  const pinnedList = document.getElementById('pinnedList');
+
+  const quickPills = document.querySelectorAll('.quick-pill');
+  const presetSelect = document.getElementById('presetSelect');
+  const dateFromInput = document.getElementById('dateFrom');
+  const dateToInput = document.getElementById('dateTo');
+  const ownHandlesInput = document.getElementById('ownHandlesInput');
+  const ruleFilter = document.getElementById('ruleFilter');
+  const textSearch = document.getElementById('textSearch');
+  const applyFiltersBtn = document.getElementById('applyFiltersBtn');
+  const exportCsvBtn = document.getElementById('exportCsvBtn');
+  const copySummaryBtn = document.getElementById('copySummaryBtn');
+  const anonSummaryCheck = document.getElementById('anonSummaryCheck');
+
+  const tableSection = document.getElementById('table-section');
+  const resultsList = document.getElementById('resultsList');
+  const foundCountEl = document.getElementById('foundCount');
+  const reportFooter = document.getElementById('reportFooter');
 
   // ================= УТИЛИТЫ =================
-  const RISK_TEXT = {
-    HIGH: 'Высокий риск',
-    MEDIUM: 'Средний риск',
-    LOW: 'Признаков не найдено',
-  };
-
   function escapeHtml(s) {
     return String(s || '')
       .replace(/&/g, '&amp;')
@@ -77,7 +88,12 @@
     const d = String(rawDate).substring(0, 10);
     const t = String(rawDate).substring(11, 16);
     if (d.length < 10) return d;
-    return `${d.substring(8, 10)}.${d.substring(5, 7)}.${d.substring(0, 4)}${t ? ' ' + t : ''}`;
+    return `${d.substring(8, 10)}.${d.substring(5, 7)}.${d.substring(0, 4)}${t ? ' · ' + t : ''}`;
+  }
+
+  function formatDateShort(iso) {
+    if (!iso || iso.length < 10) return '';
+    return `${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}`;
   }
 
   function getRuleTitle(ruleId) {
@@ -86,6 +102,19 @@
 
   function hasMedia(msg) {
     return Boolean(msg.photo || msg.file || msg.media_type || msg.sticker_emoji || msg.poll);
+  }
+
+  function getMediaLabel(msg) {
+    if (msg.media_type === 'video_message') return 'Видеосообщение (кружочек)';
+    if (msg.media_type === 'voice_message') return 'Голосовое сообщение';
+    if (msg.media_type === 'video_file') return 'Видео без текста';
+    if (msg.media_type === 'animation') return 'GIF / анимация';
+    if (msg.media_type === 'audio_file') return 'Аудиофайл';
+    if (msg.media_type === 'sticker') return 'Стикер';
+    if (msg.photo) return 'Фото / картинка без текста';
+    if (msg.poll) return 'Опрос' + (msg.poll.question ? `: «${msg.poll.question}»` : '');
+    if (msg.file) return 'Файл / вложение';
+    return 'Медиа без текста';
   }
 
   function getOwnHandlesOption() {
@@ -105,10 +134,9 @@
     return '';
   }
 
-  function renderLinkHtml(raw) {
-    const href = toHref(raw);
-    if (!href) return escapeHtml(raw);
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="ext-link">${escapeHtml(raw)} ↗</a>`;
+  function shortUrl(url) {
+    const clean = String(url).replace(/^https?:\/\//i, '').replace(/\/$/, '');
+    return clean.length > 34 ? clean.substring(0, 34) + '…' : clean;
   }
 
   function highlightTriggers(cls, text) {
@@ -123,77 +151,181 @@
       if (used.has(key)) continue;
       used.add(key);
 
-      const clsName = item.risk === 'HIGH' ? 'high' : 'medium';
+      const markCls = item.risk === 'HIGH' ? 'h' : 'm';
       const re = new RegExp(escapeRegExp(escapeHtml(item.text)), 'gi');
-      html = html.replace(re, match => `<mark class="${clsName}">${match}</mark>`);
+      html = html.replace(re, match => `<mark class="${markCls}">${match}</mark>`);
     }
     return html;
   }
 
-  function detectChannelUsername(data) {
-    if (data.username) return String(data.username).replace(/^@/, '').trim();
-    const existingIds = new Set();
-    for (const msg of data.messages || []) {
-      if (msg && msg.id != null) existingIds.add(String(msg.id));
-    }
-    const counts = {};
-    for (const msg of data.messages || []) {
-      if (!msg || msg.type !== 'message') continue;
-      const { links } = parseMessageText(msg);
-      for (const lnk of links) {
-        const m = lnk.match(/t\.me\/([a-zA-Z0-9_]{3,})\/(\d+)/i);
-        if (m) {
-          const name = m[1];
-          const weight = existingIds.has(m[2]) ? 3 : 1;
-          counts[name] = (counts[name] || 0) + weight;
-        }
+  function getDangerScore(cls) {
+    return (cls.highLabels.length * 10) + cls.medLabels.length;
+  }
+
+  // ================= ОПРЕДЕЛЕНИЕ КАНАЛА, ТЕМ И ССЫЛОК =================
+  function analyzeChannelStructure(data) {
+    msgByIdMap = new Map();
+    topicStarterIds = new Set();
+    isForumChannel = false;
+    channelNumericId = data.id != null ? String(data.id).replace(/^-100/, '') : '';
+
+    const messages = data.messages || [];
+    for (const msg of messages) {
+      if (!msg) continue;
+      if (msg.id != null) msgByIdMap.set(Number(msg.id), msg);
+      if (msg.type === 'service' && msg.action === 'topic_created' && msg.id != null) {
+        topicStarterIds.add(Number(msg.id));
+        isForumChannel = true;
       }
     }
-    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    return top && top[1] >= 2 ? top[0] : '';
+
+    let detectedUser = data.username ? String(data.username).replace(/^@/, '').trim() : '';
+    if (!detectedUser) {
+      const verifiedIdsByUser = {};
+      for (const msg of messages) {
+        if (!msg || msg.type !== 'message') continue;
+        const { links } = parseMessageText(msg);
+        for (const lnk of links) {
+          const m = lnk.match(/t\.me\/([a-zA-Z0-9_]{3,})\/(?:(\d+)\/)?(\d+)/i);
+          if (!m) continue;
+          const uname = m[1];
+          const postId = Number(m[3]);
+          if (uname.toLowerCase() === 'c') continue;
+          const target = msgByIdMap.get(postId);
+          if (target && target.type === 'message') {
+            if (!verifiedIdsByUser[uname]) verifiedIdsByUser[uname] = new Set();
+            verifiedIdsByUser[uname].add(postId);
+          }
+        }
+      }
+      const best = Object.entries(verifiedIdsByUser)
+        .map(([u, set]) => [u, set.size])
+        .sort((a, b) => b[1] - a[1])[0];
+      if (best && best[1] >= 2) detectedUser = best[0];
+    }
+
+    channelUsername = detectedUser;
   }
+
+  function resolveTopicId(msg) {
+    if (!isForumChannel || !msg) return null;
+    if (msg.topic_id != null) return Number(msg.topic_id);
+
+    let cur = msg;
+    const visited = new Set();
+    let hops = 0;
+
+    while (cur && cur.reply_to_message_id != null && hops < 20) {
+      const parentId = Number(cur.reply_to_message_id);
+      if (visited.has(parentId)) break;
+      visited.add(parentId);
+      if (topicStarterIds.has(parentId)) return parentId;
+      cur = msgByIdMap.get(parentId);
+      hops++;
+    }
+    return 1;
+  }
+
+  function buildPostUrl(msg) {
+    if (!msg || msg.id == null) return '';
+    const topicPart = isForumChannel ? `${resolveTopicId(msg)}/` : '';
+
+    if (channelUsername) {
+      return `https://t.me/${encodeURIComponent(channelUsername)}/${topicPart}${msg.id}`;
+    }
+    if (channelNumericId) {
+      return `https://t.me/c/${encodeURIComponent(channelNumericId)}/${topicPart}${msg.id}`;
+    }
+    return '';
+  }
+
+  function showFileError(msg) {
+    if (!fileError) return;
+    fileError.textContent = msg;
+    fileError.classList.remove('hidden');
+  }
+
+  function hideFileError() {
+    fileError && fileError.classList.add('hidden');
+  }
+
+  // ================= ВКЛАДКИ =================
+  function switchTab(target) {
+    tabButtons.forEach(btn => {
+      const active = btn.dataset.tab === target;
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    tabPanels.forEach(panel => {
+      const active = panel.id === 'tab-' + target;
+      panel.classList.toggle('active', active);
+      panel.classList.toggle('hidden', !active);
+    });
+  }
+
+  tabButtons.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  openTabLinks.forEach(link => link.addEventListener('click', () => switchTab(link.dataset.openTab)));
+
+  function setQuickMode(mode) {
+    currentMode = mode;
+    quickPills.forEach(p => {
+      const active = p.dataset.mode === mode;
+      p.classList.toggle('active', active);
+      p.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  quickPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      setQuickMode(pill.dataset.mode);
+      renderResults();
+    });
+  });
 
   // ================= ЗАГРУЗКА ФАЙЛА =================
   function loadFile(file) {
+    hideFileError();
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
         const data = JSON.parse(e.target.result);
         if (!data || !Array.isArray(data.messages)) {
-          alert('Ошибка: в файле нет списка сообщений (выберите result.json из Telegram Desktop).');
+          showFileError('Это не похоже на файл истории Telegram. Нужен файл result.json из экспорта истории чата.');
           return;
         }
 
         allMessages = data.messages;
-        channelUsername = detectChannelUsername(data);
+        channelName = data.name || 'Ваш канал';
+        analyzeChannelStructure(data);
+
         if (ownHandlesInput) ownHandlesInput.value = channelUsername;
-        if (pageTitle) pageTitle.textContent = 'Проверка: ' + (data.name || 'Telegram-канал');
+        if (channelTitleEl) channelTitleEl.textContent = 'Канал: ' + channelName;
 
         const today = new Date().toISOString().split('T')[0];
         if (presetSelect) presetSelect.value = 'control';
         if (dateFromInput) dateFromInput.value = '2025-09-01';
         if (dateToInput) dateToInput.value = today;
 
-        uploadSection && uploadSection.classList.add('hidden');
-        controlsSection && controlsSection.classList.remove('hidden');
-        dashboardSection && dashboardSection.classList.remove('hidden');
-        reportFooter && reportFooter.classList.remove('hidden');
-        tableSection && tableSection.classList.add('hidden'); // Таблица скрыта до нажатия «Найти»
+        setQuickMode('RISKY');
+        uploadSection.classList.add('hidden');
+        dashboardSection.classList.remove('hidden');
+        tableSection.classList.add('hidden');
+        reportFooter.classList.remove('hidden');
 
         populateRuleFilter();
         renderDashboard();
       } catch (err) {
-        alert('Не удалось прочитать файл JSON: ' + err.message);
+        showFileError('Не удалось прочитать файл. Убедитесь, что вы выбрали именно result.json из экспорта Telegram.');
       }
     };
-    reader.onerror = () => alert('Не удалось прочитать файл.');
+    reader.onerror = () => showFileError('Не удалось открыть файл. Попробуйте выбрать его ещё раз.');
     reader.readAsText(file, 'utf-8');
   }
 
   function handleFileInput(file) {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.json')) {
-      alert('Пожалуйста, выберите файл в формате .json');
+      showFileError('Это не похоже на файл истории Telegram. Выберите файл с расширением .json (обычно result.json).');
       return;
     }
     loadFile(file);
@@ -201,11 +333,16 @@
 
   if (dropZone && fileInput) {
     dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
     fileInput.addEventListener('change', (e) => {
       handleFileInput(e.target.files[0]);
       fileInput.value = '';
     });
-
     dropZone.addEventListener('dragover', (e) => {
       e.preventDefault();
       dropZone.classList.add('drag');
@@ -221,24 +358,7 @@
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => e.preventDefault());
 
-  // ================= ВКЛАДКИ =================
-  tabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-      const target = tab.dataset.tab;
-      tabs.forEach(t => {
-        const active = t.dataset.tab === target;
-        t.classList.toggle('active', active);
-        t.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      tabPanels.forEach(p => {
-        const active = p.id === 'tab-' + target;
-        p.classList.toggle('active', active);
-        p.classList.toggle('hidden', !active);
-      });
-    });
-  });
-
-  // ================= ПРЕСЕТЫ И ФИЛЬТР ПРАВИЛ =================
+  // ================= ПЕРИОД И ПРИМЕНЕНИЕ НАСТРОЕК =================
   function getDateRange() {
     return {
       dFrom: dateFromInput ? (dateFromInput.value || '') : '',
@@ -246,10 +366,10 @@
     };
   }
 
-  function refreshArchiveView() {
+  function applySettings() {
     populateRuleFilter();
     renderDashboard();
-    if (tableSection && !tableSection.classList.contains('hidden')) renderTable();
+    renderResults();
   }
 
   if (presetSelect) {
@@ -266,13 +386,16 @@
         dateFromInput.value = dates[0] || '';
         dateToInput.value = dates[dates.length - 1] || today;
       }
-      refreshArchiveView();
     });
   }
 
-  dateFromInput && dateFromInput.addEventListener('change', refreshArchiveView);
-  dateToInput && dateToInput.addEventListener('change', refreshArchiveView);
-  ownHandlesInput && ownHandlesInput.addEventListener('change', refreshArchiveView);
+  applyFiltersBtn && applyFiltersBtn.addEventListener('click', applySettings);
+  ownHandlesInput && ownHandlesInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applySettings();
+  });
+  textSearch && textSearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applySettings();
+  });
 
   function populateRuleFilter() {
     if (!ruleFilter) return;
@@ -292,7 +415,7 @@
     }
 
     const prev = ruleFilter.value;
-    ruleFilter.innerHTML = '<option value="all">Все правила</option>';
+    ruleFilter.innerHTML = '<option value="all">Все признаки</option>';
     Object.entries(counter)
       .sort((a, b) => b[1] - a[1])
       .forEach(([ruleId, cnt]) => {
@@ -305,7 +428,7 @@
     if (counter[prev]) ruleFilter.value = prev;
   }
 
-  // ================= СВОДКА (DASHBOARD) =================
+  // ================= СВОДКА =================
   function renderDashboard() {
     const { dFrom, dTo } = getDateRange();
     const ownHandles = getOwnHandlesOption();
@@ -314,16 +437,21 @@
     let lowCount = 0;
     let mediaOnlyCount = 0;
     let spoilerCtaCount = 0;
+    let repostCount = 0;
 
     const forwardedSources = {};
     const internalLinks = {};
-    const pinnedIds = new Set();
-    const msgById = new Map();
+    const pinnedEvents = [];
+
+    if (periodCaptionEl) {
+      const fromText = formatDateShort(dFrom) || 'начала';
+      const toText = formatDateShort(dTo) || 'сегодня';
+      periodCaptionEl.textContent = `Период: ${fromText} — ${toText}`;
+    }
 
     for (const msg of allMessages) {
-      if (msg.id != null) msgById.set(msg.id, msg);
       if (msg.type === 'service' && msg.action === 'pin_message' && msg.message_id != null) {
-        pinnedIds.add(msg.message_id);
+        pinnedEvents.push({ postId: Number(msg.message_id), pinDate: msg.date || '' });
       }
     }
 
@@ -344,41 +472,67 @@
       if (cls.medLabels.includes('spoiler_cta')) spoilerCtaCount++;
 
       if (msg.forwarded_from && String(msg.forwarded_from_id || '').startsWith('channel')) {
+        repostCount++;
         forwardedSources[msg.forwarded_from] = (forwardedSources[msg.forwarded_from] || 0) + 1;
       }
 
       if (channelUsername) {
-        const re = new RegExp(`t\\.me\\/${escapeRegExp(channelUsername)}\\/(\\d+)`, 'i');
+        const re = new RegExp(`t\\.me\\/${escapeRegExp(channelUsername)}\\/(?:(\\d+)\\/)?(\\d+)`, 'i');
         for (const lnk of cls.links) {
           const m = lnk.match(re);
           if (m) {
-            const targetId = Number(m[1]);
-            internalLinks[targetId] = (internalLinks[targetId] || 0) + 1;
+            const targetId = Number(m[2]);
+            if (!msgByIdMap.has(targetId)) continue;
+            if (!internalLinks[targetId]) {
+              internalLinks[targetId] = { count: 0, sampleUrl: toHref(lnk) || lnk };
+            }
+            internalLinks[targetId].count += 1;
           }
         }
       }
     }
 
     const total = highCount + medCount + lowCount;
-    if (kpiGrid) {
-      kpiGrid.innerHTML = [
-        `<div class="kpi-card"><div class="kpi-value">${total}</div><div class="kpi-label">Всего текстовых</div></div>`,
-        `<div class="kpi-card high"><div class="kpi-value">${highCount}</div><div class="kpi-label">Высокий риск</div></div>`,
-        `<div class="kpi-card medium"><div class="kpi-value">${medCount}</div><div class="kpi-label">Средний риск</div></div>`,
-        `<div class="kpi-card low"><div class="kpi-value">${lowCount}</div><div class="kpi-label">Признаков не найдено</div></div>`,
-      ].join('');
+    const riskyTotal = highCount + medCount;
+    lastStats = {
+      total,
+      high: highCount,
+      med: medCount,
+      low: lowCount,
+      mediaOnly: mediaOnlyCount,
+      spoilers: spoilerCtaCount,
+      reposts: repostCount,
+    };
+
+    kpiGrid.innerHTML = [
+      `<div class="kpi"><b>${total}</b><span>текстовых постов</span></div>`,
+      `<div class="kpi h"><b>${highCount}</b><span>высокий риск</span></div>`,
+      `<div class="kpi m"><b>${medCount}</b><span>средний риск</span></div>`,
+      `<div class="kpi l"><b>${lowCount}</b><span>признаков не найдено</span></div>`,
+    ].join('');
+
+    if (showRiskyBtn) {
+      showRiskyBtn.textContent = riskyTotal > 0
+        ? `Показать посты с риском (${riskyTotal})`
+        : 'Показать все посты';
     }
 
-    if (mediaOnlyNote) {
-      if (mediaOnlyCount > 0) {
-        mediaOnlyNote.textContent = `Постов только с фото, видео или кружочком (без текста): ${mediaOnlyCount} шт. — проверьте их вручную, так как текст на картинке или речь в видео автоматически не анализируются.`;
-        mediaOnlyNote.classList.remove('hidden');
-      } else {
-        mediaOnlyNote.classList.add('hidden');
-      }
+    if (mediaOnlyCount > 0) {
+      mediaOnlyNote.innerHTML = `
+        <span>Постов только с фото, видео или кружочком (без текста): <strong>${mediaOnlyCount}</strong> — картинки и речь не анализируются автоматически.</span>
+        <button type="button" id="openMediaFilterBtn" class="callout-btn">Показать их</button>
+      `;
+      mediaOnlyNote.classList.remove('hidden');
+      const openMediaBtn = document.getElementById('openMediaFilterBtn');
+      openMediaBtn && openMediaBtn.addEventListener('click', () => {
+        setQuickMode('MEDIA_ONLY');
+        renderResults();
+        tableSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    } else {
+      mediaOnlyNote.classList.add('hidden');
     }
 
-    // Блок «На что обратить внимание»
     const priorityItems = [];
     if (spoilerCtaCount > 0) {
       priorityItems.push(`<p><strong>Скрытые призывы под спойлером:</strong> ${spoilerCtaCount} постов — текст под спойлером остаётся частью публикации.</p>`);
@@ -390,74 +544,110 @@
       priorityItems.push(`<p><strong>Репосты других каналов:</strong> ${list}.</p>`);
     }
 
-    const topInternal = Object.entries(internalLinks).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const topInternal = Object.entries(internalLinks)
+      .sort((a, b) => b[1].count - a[1].count)
+      .slice(0, 5);
+
     if (topInternal.length > 0) {
-      const itemsHtml = topInternal.map(([targetId, cnt]) => {
-        const targetMsg = msgById.get(Number(targetId));
-        const preview = targetMsg
-          ? parseMessageText(targetMsg).displayText.substring(0, 60)
-          : `Пост #${targetId}`;
-        const dateStr = targetMsg ? formatDateTime(targetMsg.date).substring(0, 10) : '';
-        return `<li>${dateStr ? dateStr + ' — ' : ''}«${escapeHtml(preview)}…» — ссылаются <strong>${cnt}</strong> раз</li>`;
+      const itemsHtml = topInternal.map(([targetIdStr, info]) => {
+        const targetId = Number(targetIdStr);
+        const targetMsg = msgByIdMap.get(targetId);
+        const tCls = classifyRisk(targetMsg, { ownHandles });
+        const preview = tCls.displayText
+          ? tCls.displayText.substring(0, 90) + (tCls.displayText.length > 90 ? '…' : '')
+          : getMediaLabel(targetMsg);
+        const dateStr = formatDateTime(targetMsg.date).substring(0, 10);
+        const href = buildPostUrl(targetMsg) || info.sampleUrl;
+        const linkHtml = href
+          ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="inline-open">Открыть пост ↗</a>`
+          : '';
+
+        return `
+          <div class="pinned-item">
+            <span class="chip ${RISK_SHORT[tCls.riskLevel]}">${RISK_TEXT[tCls.riskLevel]}</span>
+            <span class="date">${dateStr}</span>
+            <span class="text">«${escapeHtml(preview)}» — ссылаются <strong>${info.count}</strong> раз</span>
+            ${linkHtml}
+          </div>
+        `;
       }).join('');
-      priorityItems.push(`<p><strong>Часто упоминаемые старые посты:</strong></p><ul>${itemsHtml}</ul>`);
+
+      priorityItems.push(`<p><strong>Часто упоминаемые старые посты:</strong></p><div class="pinned-list">${itemsHtml}</div>`);
     }
 
-    if (priorityAttention && priorityContent) {
-      if (priorityItems.length > 0) {
-        priorityAttention.classList.remove('hidden');
-        priorityContent.innerHTML = priorityItems.join('');
-      } else {
-        priorityAttention.classList.add('hidden');
+    if (priorityItems.length > 0) {
+      priorityAttention.classList.remove('hidden');
+      priorityContent.innerHTML = priorityItems.join('');
+    } else {
+      priorityAttention.classList.add('hidden');
+    }
+
+    const seenPinned = new Set();
+    const recentPinned = [];
+    for (let i = pinnedEvents.length - 1; i >= 0; i--) {
+      const pid = pinnedEvents[i].postId;
+      if (seenPinned.has(pid)) continue;
+      const m = msgByIdMap.get(pid);
+      if (m && m.type === 'message') {
+        seenPinned.add(pid);
+        recentPinned.push(m);
+        if (recentPinned.length >= 3) break;
       }
     }
 
-    // Блок «Закреплённые посты»
-    const pinnedMsgs = Array.from(pinnedIds)
-      .map(id => msgById.get(id))
-      .filter(m => m && m.type === 'message');
-
-    if (pinnedSection && pinnedList) {
-      if (pinnedMsgs.length > 0) {
-        pinnedSection.classList.remove('hidden');
-        pinnedList.innerHTML = pinnedMsgs.slice(0, 10).map(m => {
-          const cls = classifyRisk(m, { ownHandles });
-          const preview = cls.displayText.substring(0, 100) || '(без текста)';
-          return `
-            <div class="pinned-item">
-              <span class="date">${formatDateTime(m.date).substring(0, 10)}</span>
-              <span class="risk-badge ${cls.riskLevel}">${RISK_TEXT[cls.riskLevel] || cls.riskLevel}</span>
-              <span class="text">${escapeHtml(preview)}${cls.displayText.length > 100 ? '…' : ''}</span>
-            </div>
-          `;
-        }).join('');
-      } else {
-        pinnedSection.classList.add('hidden');
-      }
+    if (recentPinned.length > 0) {
+      pinnedSection.classList.remove('hidden');
+      pinnedList.innerHTML = recentPinned.map(m => {
+        const cls = classifyRisk(m, { ownHandles });
+        const preview = cls.displayText
+          ? cls.displayText.substring(0, 100) + (cls.displayText.length > 100 ? '…' : '')
+          : getMediaLabel(m);
+        const postUrl = buildPostUrl(m);
+        const linkHtml = postUrl
+          ? `<a href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer" class="inline-open">Открыть пост ↗</a>`
+          : '';
+        return `
+          <div class="pinned-item">
+            <span class="chip ${RISK_SHORT[cls.riskLevel]}">${RISK_TEXT[cls.riskLevel]}</span>
+            <span class="date">${formatDateTime(m.date).substring(0, 10)}</span>
+            <span class="text">${escapeHtml(preview)}</span>
+            ${linkHtml}
+          </div>
+        `;
+      }).join('');
+    } else {
+      pinnedSection.classList.add('hidden');
     }
   }
 
-  // ================= ТАБЛИЦА =================
-  function renderTable() {
-    if (!resultsTableBody) return;
+  // ================= СПИСОК КАРТОЧЕК-СТРОК (СОРТИРОВКА ПО ОПАСНОСТИ) =================
+  function renderResults() {
     const { dFrom, dTo } = getDateRange();
     const ownHandles = getOwnHandlesOption();
-    const riskVal = riskFilter ? riskFilter.value : 'all';
     const ruleVal = ruleFilter ? ruleFilter.value : 'all';
     const query = textSearch ? textSearch.value.trim().toLowerCase() : '';
 
-    resultsTableBody.innerHTML = '';
-    lastFilteredRows = [];
+    const collected = [];
 
     for (const msg of allMessages) {
       if (msg.type !== 'message') continue;
       if (!inDateRange(msg.date, dFrom, dTo)) continue;
 
       const cls = classifyRisk(msg, { ownHandles });
+      const isMediaOnly = !cls.displayText && hasMedia(msg);
+
+      if (currentMode === 'MEDIA_ONLY') {
+        if (!isMediaOnly) continue;
+        const mediaLabel = getMediaLabel(msg);
+        if (query && !mediaLabel.toLowerCase().includes(query)) continue;
+        collected.push({ msg, cls, mediaLabel, score: 0 });
+        continue;
+      }
+
       if (!cls.displayText) continue;
 
-      if (riskVal === 'HIGH_MEDIUM' && cls.riskLevel === 'LOW') continue;
-      if (riskVal !== 'all' && riskVal !== 'HIGH_MEDIUM' && cls.riskLevel !== riskVal) continue;
+      if (currentMode === 'RISKY' && cls.riskLevel === 'LOW') continue;
+      if (currentMode === 'HIGH' && cls.riskLevel !== 'HIGH') continue;
 
       if (ruleVal !== 'all') {
         const allTags = cls.highLabels.concat(cls.medLabels);
@@ -468,153 +658,252 @@
         continue;
       }
 
-      lastFilteredRows.push({ msg, cls });
+      collected.push({ msg, cls, score: getDangerScore(cls) });
+    }
 
-      const tr = document.createElement('tr');
-      const highTags = cls.highLabels.map(l => `<span class="tag high">${escapeHtml(getRuleTitle(l))}</span>`).join(' ');
-      const medTags = cls.medLabels.map(l => `<span class="tag medium">${escapeHtml(getRuleTitle(l))}</span>`).join(' ');
-      const snippetText = cls.displayText.length > 220 ? cls.displayText.substring(0, 220) + '…' : cls.displayText;
+    collected.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return String(b.msg.date || '').localeCompare(String(a.msg.date || ''));
+    });
 
-      const openLink = channelUsername && msg.id
-        ? `<a href="https://t.me/${encodeURIComponent(channelUsername)}/${msg.id}" target="_blank" rel="noopener noreferrer" class="open-link">Открыть пост ↗</a>`
+    lastFilteredRows = collected;
+    resultsList.innerHTML = '';
+
+    for (const row of collected) {
+      const { msg, cls, mediaLabel } = row;
+      const article = document.createElement('article');
+      article.className = 'post-row';
+      article.setAttribute('role', 'listitem');
+
+      const postUrl = buildPostUrl(msg);
+      const openLinkHtml = postUrl
+        ? `<a href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer" class="action-open">Открыть пост ↗</a>`
+        : '';
+      const repostHtml = msg.forwarded_from
+        ? `<span class="post-repost">Репост: ${escapeHtml(msg.forwarded_from)}</span>`
         : '';
 
-      const linksPreview = cls.links.slice(0, 3).map(renderLinkHtml).join('<br>');
+      if (mediaLabel) {
+        article.innerHTML = `
+          <div class="post-row-meta">
+            <span class="chip media">${RISK_TEXT.MEDIA}</span>
+            <span class="post-date">${formatDateTime(msg.date)}</span>
+            ${repostHtml}
+          </div>
+          <div class="post-body" style="cursor:default;">${escapeHtml(mediaLabel)} — текст на картинке или речь в видео нужно проверить вручную.</div>
+          <div class="post-actions">
+            <span></span>
+            ${openLinkHtml}
+          </div>
+        `;
+        resultsList.appendChild(article);
+        continue;
+      }
 
-      tr.innerHTML = `
-        <td style="white-space:nowrap">${formatDateTime(msg.date)}</td>
-        <td><span class="risk-badge ${cls.riskLevel}">${RISK_TEXT[cls.riskLevel] || cls.riskLevel}</span></td>
-        <td>${highTags} ${medTags || (highTags ? '' : '—')}</td>
-        <td class="snippet">${highlightTriggers(cls, snippetText)}</td>
-        <td>${escapeHtml(msg.forwarded_from || '—')}</td>
-        <td class="links-cell">${linksPreview || '—'}</td>
-        <td style="white-space:nowrap">
-          <button type="button" class="btn expand-btn">Развернуть</button>
-          ${openLink}
-        </td>
+      const highTags = cls.highLabels
+        .map(l => `<span class="rule-pill h">${escapeHtml(getRuleTitle(l))}</span>`)
+        .join('');
+      const medTags = cls.medLabels
+        .map(l => `<span class="rule-pill m">${escapeHtml(getRuleTitle(l))}</span>`)
+        .join('');
+      const tagsHtml = (highTags || medTags)
+        ? `<div class="post-tags">${highTags}${medTags}</div>`
+        : '';
+
+      // Показываем только реально внешние ссылки и чужие @ники (исключённые «свои» не выводим)
+      const extItems = [...(cls.extLinks || []), ...(cls.extMentions || [])];
+      const linksHtml = extItems.length > 0
+        ? `<div class="post-links">${extItems.slice(0, 4).map(l => {
+            const href = toHref(l);
+            return href
+              ? `<a class="post-link-pill" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(l)}">🔗 ${escapeHtml(shortUrl(l))}</a>`
+              : `<span class="post-link-pill">${escapeHtml(shortUrl(l))}</span>`;
+          }).join('')}</div>`
+        : '';
+
+      article.innerHTML = `
+        <div class="post-row-meta">
+          <span class="chip ${RISK_SHORT[cls.riskLevel]}">${RISK_TEXT[cls.riskLevel]}</span>
+          <span class="post-date">${formatDateTime(msg.date)}</span>
+          ${repostHtml}
+        </div>
+        <div class="post-body">${highlightTriggers(cls, cls.displayText)}</div>
+        ${tagsHtml}
+        ${linksHtml}
+        <div class="post-actions">
+          <button type="button" class="action-toggle" aria-expanded="false">Показать полностью</button>
+          ${openLinkHtml}
+        </div>
       `;
 
-      const expandBtn = tr.querySelector('.expand-btn');
-      expandBtn.addEventListener('click', () => {
-        const nextRow = tr.nextElementSibling;
-        const alreadyOpen = nextRow && nextRow.classList.contains('expanded-row');
+      const toggleBtn = article.querySelector('.action-toggle');
+      const bodyEl = article.querySelector('.post-body');
 
-        resultsTableBody.querySelectorAll('.expanded-row').forEach(r => r.remove());
-        resultsTableBody.querySelectorAll('.expand-btn').forEach(b => (b.textContent = 'Развернуть'));
-
-        if (!alreadyOpen) {
-          const expTr = document.createElement('tr');
-          expTr.className = 'expanded-row';
-          expTr.innerHTML = `
-            <td colspan="7">
-              <div class="expanded-content">${highlightTriggers(cls, cls.displayText)}</div>
-            </td>
-          `;
-          tr.after(expTr);
-          expandBtn.textContent = 'Свернуть';
+      function toggleExpand() {
+        const willExpand = !article.classList.contains('is-expanded');
+        resultsList.querySelectorAll('.post-row.is-expanded').forEach(el => {
+          el.classList.remove('is-expanded');
+          const b = el.querySelector('.action-toggle');
+          if (b) {
+            b.textContent = 'Показать полностью';
+            b.setAttribute('aria-expanded', 'false');
+          }
+        });
+        if (willExpand) {
+          article.classList.add('is-expanded');
+          toggleBtn.textContent = 'Свернуть';
+          toggleBtn.setAttribute('aria-expanded', 'true');
         }
+      }
+
+      toggleBtn.addEventListener('click', toggleExpand);
+      bodyEl.addEventListener('click', () => {
+        if (!article.classList.contains('is-expanded')) toggleExpand();
       });
 
-      resultsTableBody.appendChild(tr);
+      resultsList.appendChild(article);
     }
 
-    if (foundCountEl) foundCountEl.textContent = `Найдено: ${lastFilteredRows.length}`;
-    tableSection && tableSection.classList.remove('hidden');
+    if (collected.length === 0) {
+      resultsList.innerHTML = `
+        <div class="results-empty">
+          По этим условиям ничего не найдено. Попробуйте выбрать другую вкладку или расширить период.
+        </div>
+      `;
+    }
+
+    foundCountEl.textContent = `Найдено: ${collected.length}`;
+    tableSection.classList.remove('hidden');
   }
 
-  findBtn && findBtn.addEventListener('click', renderTable);
-  riskFilter && riskFilter.addEventListener('change', () => {
-    if (tableSection && !tableSection.classList.contains('hidden')) renderTable();
-  });
-  ruleFilter && ruleFilter.addEventListener('change', () => {
-    if (tableSection && !tableSection.classList.contains('hidden')) renderTable();
-  });
-  textSearch && textSearch.addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      if (tableSection && !tableSection.classList.contains('hidden')) renderTable();
-    }, 250);
-  });
-  textSearch && textSearch.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') renderTable();
+  showRiskyBtn && showRiskyBtn.addEventListener('click', () => {
+    const riskyTotal = lastStats.high + lastStats.med;
+    setQuickMode(riskyTotal > 0 ? 'RISKY' : 'ALL');
+    renderResults();
+    tableSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
-  // ================= ЭКСПОРТ CSV =================
+  // ================= ЭКСПОРТ CSV И КОПИРОВАНИЕ СВОДКИ =================
   exportCsvBtn && exportCsvBtn.addEventListener('click', () => {
-    if (tableSection && tableSection.classList.contains('hidden')) {
-      renderTable();
-    }
-    const header = ['date_time', 'risk', 'high_triggers', 'medium_triggers', 'forwarded_from', 'mentions', 'links', 'text'].join(';');
+    if (tableSection.classList.contains('hidden')) renderResults();
+    const header = ['Дата и время', 'Риск', 'Высокий риск', 'Средний риск', 'Репост из', 'Ссылка на пост', 'Внешние ссылки / @ники', 'Фрагмент'].join(';');
     const csvQuote = (v) => '"' + String(v || '').replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
 
-    const rows = lastFilteredRows.map(({ msg, cls }) => [
+    const rows = lastFilteredRows.map(({ msg, cls, mediaLabel }) => [
       formatDateTime(msg.date),
-      cls.riskLevel,
+      mediaLabel ? RISK_TEXT.MEDIA : (RISK_TEXT[cls.riskLevel] || cls.riskLevel),
       cls.highLabels.map(getRuleTitle).join(', '),
       cls.medLabels.map(getRuleTitle).join(', '),
       msg.forwarded_from || '',
-      cls.mentions.join(', '),
-      cls.links.join(', '),
-      cls.displayText.substring(0, 300),
+      buildPostUrl(msg),
+      [...(cls.extLinks || []), ...(cls.extMentions || [])].join(', '),
+      mediaLabel || cls.displayText.substring(0, 300),
     ].map(csvQuote).join(';'));
 
     const blob = new Blob(['\uFEFF' + [header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'audit_report.csv';
+    a.download = 'otchet_kanala.csv';
     a.click();
     URL.revokeObjectURL(url);
   });
 
-  resetBtn && resetBtn.addEventListener('click', () => location.reload());
+  function copyTextLocal(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    return fallbackCopy(text);
+  }
 
-  // ================= РУЧНАЯ ПРОВЕРКА ОДНОГО ТЕКСТА =================
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  copySummaryBtn && copySummaryBtn.addEventListener('click', () => {
+    const { dFrom, dTo } = getDateRange();
+    const anon = anonSummaryCheck && anonSummaryCheck.checked;
+    const lines = [
+      'Сводка проверки Telegram-канала:',
+      anon ? 'Канал: (скрыто)' : `Канал: ${channelName}`,
+      `Период: ${formatDateShort(dFrom) || 'начало'} — ${formatDateShort(dTo) || 'сегодня'}`,
+      `Проверено текстовых постов: ${lastStats.total}`,
+      `• Высокий риск: ${lastStats.high}`,
+      `• Средний риск: ${lastStats.med}`,
+      `• Признаков не найдено: ${lastStats.low}`,
+      lastStats.mediaOnly > 0 ? `• Постов без текста (фото/видео/кружочки): ${lastStats.mediaOnly}` : null,
+      lastStats.spoilers > 0 ? `• Призывы под спойлером: ${lastStats.spoilers}` : null,
+      lastStats.reposts > 0 ? `• Репосты других каналов: ${lastStats.reposts}` : null,
+    ].filter(Boolean);
+
+    copyTextLocal(lines.join('\n'));
+    const orig = copySummaryBtn.textContent;
+    copySummaryBtn.textContent = 'Сводка скопирована ✓';
+    setTimeout(() => { copySummaryBtn.textContent = orig; }, 2200);
+  });
+
+  resetBtn && resetBtn.addEventListener('click', () => {
+    allMessages = [];
+    dashboardSection.classList.add('hidden');
+    tableSection.classList.add('hidden');
+    uploadSection.classList.remove('hidden');
+    hideFileError();
+  });
+
+  // ================= ПРОВЕРКА ОДНОГО ТЕКСТА =================
   function runManualCheck() {
-    if (!manualTextInput || !manualResult) return;
     const text = manualTextInput.value.trim();
     if (!text) {
       manualResult.classList.add('hidden');
       return;
     }
+
     const ownHandles = manualOwnHandles ? manualOwnHandles.value.trim() : '';
     const fakeMsg = { id: 'manual', type: 'message', date: new Date().toISOString(), text };
     const cls = classifyRisk(fakeMsg, { ownHandles });
 
-    // Группируем срабатывания по правилам
     const grouped = {};
     for (const item of cls.matched) {
       if (!grouped[item.label]) grouped[item.label] = { risk: item.risk, items: [] };
       grouped[item.label].items.push(item.text);
     }
 
-    const ruleLines = Object.entries(grouped).map(([ruleId, info]) => {
-      const clsTag = info.risk === 'HIGH' ? 'high' : 'medium';
-      const vals = info.items.map(v => (ruleId === 'external_link' || ruleId === 'referral_utm') ? renderLinkHtml(v) : `<code>${escapeHtml(v)}</code>`).join(', ');
-      return `<div class="manual-rule-line"><span class="tag ${clsTag}">${escapeHtml(getRuleTitle(ruleId))}</span> — найдено: ${vals}</div>`;
+    const listItems = Object.entries(grouped).map(([ruleId, info]) => {
+      const vals = info.items.slice(0, 4).map(v => `<code>${escapeHtml(v)}</code>`).join(', ');
+      return `<li>● <strong>${escapeHtml(getRuleTitle(ruleId))}:</strong> ${vals}</li>`;
     });
 
+    const verdictClass = cls.riskLevel === 'HIGH' ? '' : (cls.riskLevel === 'MEDIUM' ? 'is-mid' : 'is-low');
+
     manualResult.innerHTML = `
-      <div style="margin-bottom:10px;">
-        <strong>Оценка риска:</strong> <span class="risk-badge ${cls.riskLevel}">${RISK_TEXT[cls.riskLevel] || cls.riskLevel}</span>
+      <div class="demo-grid">
+        <div class="post-box">${highlightTriggers(cls, text)}</div>
+        <div class="verdict ${verdictClass}" role="status">
+          <strong>${RISK_TEXT[cls.riskLevel]}</strong>
+          ${listItems.length
+            ? `<ul>${listItems.join('')}</ul>`
+            : '<p style="font-size:15px; color:var(--text);">Явных текстовых признаков рекламы по 11 правилам не найдено.</p>'
+          }
+        </div>
       </div>
-      <div style="margin-bottom:12px;">
-        <strong>Сработавшие признаки:</strong>
-        ${ruleLines.length ? `<div style="margin-top:6px;">${ruleLines.join('')}</div>` : ' признаков рекламы не найдено'}
-      </div>
-      <div class="snippet" style="white-space:pre-wrap; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px;">${highlightTriggers(cls, text)}</div>
-      <p style="margin-top:10px; font-size:12px; color:var(--muted);">
-        Оценка носит предварительный характер и не заменяет консультацию юриста.
-      </p>
+      <p class="note">Это предварительная оценка по 11 правилам, а не юридический вердикт. Если в посте есть картинка или видео, их нужно оценить отдельно.</p>
     `;
+
     manualResult.classList.remove('hidden');
-    reportFooter && reportFooter.classList.remove('hidden');
+    reportFooter.classList.remove('hidden');
   }
 
   checkManualBtn && checkManualBtn.addEventListener('click', runManualCheck);
   clearManualBtn && clearManualBtn.addEventListener('click', () => {
-    if (manualTextInput) manualTextInput.value = '';
-    if (manualResult) manualResult.classList.add('hidden');
+    manualTextInput.value = '';
+    manualResult.classList.add('hidden');
   });
 
   // ================= ЭМОДЗИ-ГОЛОСОВАНИЕ =================
@@ -634,7 +923,7 @@
           b.classList.remove('active', 'dimmed');
           b.setAttribute('aria-pressed', 'false');
         });
-        if (voteResponse) voteResponse.innerHTML = '';
+        voteResponse.innerHTML = '';
         return;
       }
       currentVote = btn.dataset.vote;
@@ -644,7 +933,7 @@
         b.classList.toggle('dimmed', !isCurrent);
         b.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
       });
-      if (voteResponse) voteResponse.innerHTML = voteMessages[currentVote] || '';
+      voteResponse.innerHTML = voteMessages[currentVote] || '';
     });
   });
 })();
